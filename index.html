@@ -36,7 +36,7 @@
   /* ---------- header ---------- */
   .appbar{background:var(--navy);color:#fff;box-shadow:0 2px 10px rgba(11,58,103,.25);position:sticky;top:0;z-index:20}
   .hd{display:grid;grid-template-columns:52px 1fr 52px;align-items:center;gap:10px;padding:12px 14px 10px;max-width:920px;margin:0 auto}
-  .logo{width:56px;height:56px;object-fit:contain;background:#fff;border-radius:10px;padding:3px;display:block;flex:0 0 auto}
+  .logo{width:52px;height:52px;object-fit:contain;background:#fff;border-radius:50%;padding:3px;display:block}
   .titles{text-align:center;line-height:1.3}
   .titles .t1{font-size:17px;font-weight:700;letter-spacing:0}
   .titles .t2{font-size:14px;opacity:.95}
@@ -71,10 +71,19 @@
   .hint.bad{color:var(--bad)}
 
   /* ---------- screen 2 ---------- */
-  .listhead,.row{display:grid;grid-template-columns:1.6fr 1fr 66px;gap:8px;align-items:center}
+  .listhead,.row{display:grid;grid-template-columns:1.6fr 1fr 66px 40px;gap:8px;align-items:center}
   .listhead{font-size:12.5px;color:var(--muted);padding:0 2px 8px;font-weight:600}
-  .row{padding:6px 0;border-top:1px solid #edf1f6}
+  .rowwrap{padding:6px 0;border-top:1px solid #edf1f6}
   .row .inp{padding:9px 10px;border-radius:9px}
+  .del{width:36px;height:36px;padding:0;border:1px solid var(--line);border-radius:10px;background:#fff;color:#8a9bb0;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+  .del:hover,.del:focus-visible{border-color:#e8b7b3;color:var(--bad);outline:none}
+  .del:active{background:#fff5f5}
+  .del svg{width:16px;height:16px;display:block}
+  .confirmbar{display:flex;align-items:center;gap:8px;padding:2px 2px 9px;font-size:13px;color:var(--bad)}
+  .confirmbar .q{flex:1 1 auto;font-weight:600}
+  .btn.sm{padding:9px 14px;border-radius:10px;font-size:13.5px}
+  .btn.danger{background:var(--bad);color:#fff}
+  .btn.ghost{background:#eef2f7;color:var(--navy)}
   .state{font-size:11.5px;text-align:center;color:var(--muted)}
   .state.pending{color:var(--muted)}
   .state.ok{color:var(--ok)}
@@ -104,10 +113,11 @@
   #toast.bad{background:#8c1d18}
 
   @media (max-width:759px){
-    .listhead,.row{grid-template-columns:1fr 72px;gap:8px}
+    .listhead,.row{grid-template-columns:1fr 68px 40px;gap:8px}
     .row .state{display:none}
     .row .inp{font-size:14px}
-    .listhead span:last-child{display:none}
+    .listhead span:nth-child(3){display:none}
+    .del{width:40px;height:40px}
     .card{padding:12px}
     main{padding:12px 10px 40px}
   }
@@ -116,12 +126,12 @@
     .titles .t1{font-size:20px}
     .titles .t2{font-size:16px}
     .titles .t3{font-size:15px}
-    .logo{width:64px;height:64px}
+    .logo{width:62px;height:62px}
     .hd{grid-template-columns:62px 1fr 62px;padding:16px 22px 12px}
     .tab{font-size:15px;padding:11px 8px}
     main{padding:22px 20px 50px}
     .card{padding:20px}
-    .listhead,.row{grid-template-columns:1.8fr 1fr 90px}
+    .listhead,.row{grid-template-columns:1.8fr 1fr 90px 40px}
   }
 </style>
 </head>
@@ -131,13 +141,13 @@
 
 <header class="appbar">
   <div class="hd">
-    <img class="logo" id="logoRight" src="logo-fac.png" alt="شعار كلية الهندسة" />
+    <img class="logo" id="logoRight" src="logo.png" alt="شعار كلية الهندسة" />
     <div class="titles">
       <div class="t1">كلية الهندسة – جامعة العاصمة</div>
       <div class="t2">قسم قوى والآلات الكهربية</div>
       <div class="t3">معمل التحكم الرقمي</div>
     </div>
-    <img class="logo" id="logoLeft" src="logo-uni.png" alt="شعار جامعة العاصمة" />
+    <img class="logo" id="logoLeft" src="logo.png" alt="" aria-hidden="true" />
   </div>
   <nav class="tabs">
     <button class="tab active" data-screen="1" type="button">رصد الدرجة</button>
@@ -168,7 +178,7 @@
   <section id="screen-2" class="hidden">
     <div class="card">
       <div class="countbar"><span>عدد الإدخالات: <b id="count">0</b></span><span id="syncNote"></span></div>
-      <div class="listhead"><span>الاسم</span><span>الدرجة</span><span></span></div>
+      <div class="listhead"><span>الاسم</span><span>الدرجة</span><span></span><span></span></div>
       <div id="list"></div>
       <div class="empty" id="empty">لا توجد إدخالات بعد.</div>
     </div>
@@ -324,6 +334,16 @@
         body: patch
       });
     },
+    remove: async function (id) {
+      var rows = await req('grades_entries?id=eq.' + encodeURIComponent(id), {
+        method: 'DELETE',
+        headers: { 'Prefer': 'return=representation' }
+      });
+      // لو قاعدة البيانات رفضت الحذف (مفيش policy) بترجع مصفوفة فاضية بدون خطأ
+      if (!rows || !rows.length) {
+        throw ApiError('قاعدة البيانات رفضت الحذف. لازم تشغّل ملف SQL المحدّث في Supabase الأول.', 0);
+      }
+    },
     requestExport: async function (who) {
       await req('grades_export_requests', {
         method: 'POST',
@@ -363,6 +383,9 @@
         }
       }
       demoWrite(list);
+    },
+    remove: async function (id) {
+      demoWrite(demoRead().filter(function (x) { return x.id !== id; }));
     },
     requestExport: async function (who) {
       await new Promise(function (r) { setTimeout(r, 300); });
@@ -444,6 +467,9 @@
      الشاشة 2: القائمة والتعديل في مكانه
      ======================================================================= */
   function makeRow(it) {
+    var wrap = document.createElement('div');
+    wrap.className = 'rowwrap';
+
     var el = document.createElement('div');
     el.className = 'row';
 
@@ -527,6 +553,72 @@
     el.appendChild(name);
     el.appendChild(grade);
     el.appendChild(st);
+
+    // ---------- حذف الإدخال ----------
+    var del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'del';
+    del.setAttribute('aria-label', 'حذف الإدخال');
+    del.title = 'حذف الإدخال';
+    del.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/>' +
+      '<path d="M10 11v5"/><path d="M14 11v5"/></svg>';
+
+    var bar = document.createElement('div');
+    bar.className = 'confirmbar hidden';
+    var q = document.createElement('span');
+    q.className = 'q';
+    q.textContent = 'حذف الإدخال نهائياً؟';
+    var yes = document.createElement('button');
+    yes.type = 'button';
+    yes.className = 'btn sm danger';
+    yes.textContent = 'حذف';
+    var no = document.createElement('button');
+    no.type = 'button';
+    no.className = 'btn sm ghost';
+    no.textContent = 'إلغاء';
+    bar.appendChild(q);
+    bar.appendChild(yes);
+    bar.appendChild(no);
+
+    var timer = null;
+    function ask(open) {
+      bar.classList.toggle('hidden', !open);
+      clearTimeout(timer);
+      if (open) { timer = setTimeout(function () { bar.classList.add('hidden'); }, 6000); }
+    }
+    del.addEventListener('click', function (e) {
+      e.preventDefault();
+      ask(bar.classList.contains('hidden'));
+    });
+    no.addEventListener('click', function () { ask(false); });
+    yes.addEventListener('click', async function () {
+      yes.disabled = true;
+      no.disabled = true;
+      q.textContent = 'جارٍ الحذف…';
+      try {
+        await store.remove(r.id);
+        wrap.remove();
+        delete state.rows[r.id];
+        state.entries = state.entries.filter(function (x) { return x.id !== r.id; });
+        $('#count').textContent = state.entries.length;
+        $('#empty').classList.toggle('hidden', state.entries.length > 0);
+        if (state.screen === 3) updateExportSummary();
+        toast('تم حذف الإدخال');
+      } catch (err) {
+        handleError(err);
+        yes.disabled = false;
+        no.disabled = false;
+        q.textContent = 'ماحصلش الحذف. جرب تاني.';
+        ask(true);
+      }
+    });
+    el.appendChild(del);
+
+    wrap.appendChild(el);
+    wrap.appendChild(bar);
+    r.el = wrap;
     return r;
   }
 
