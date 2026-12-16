@@ -516,7 +516,7 @@
     var key = normForSearch(text);
     if (key.length < 2) { hideSugg(); return; }
     var words = key.split(' ').filter(Boolean);
-    var pattern = '*' + words.join('*') + '*';
+    var pattern = key + '*';
     var seq = ++suggSeq;
     var rows = null;
     try {
