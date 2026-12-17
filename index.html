@@ -81,6 +81,11 @@
   .pickhint{margin-top:6px;font-size:12.5px;color:var(--ok);min-height:17px}
   .pickhint b{font-variant-numeric:tabular-nums}
 
+  /* ---------- خلية الاسم + الدفعة ---------- */
+  .namecell{display:flex;flex-direction:column;gap:3px;min-width:0}
+  .ctag{font-size:11px;color:var(--muted);line-height:1.15;min-height:0}
+  .sugg-item .sc{color:var(--muted);font-size:11.5px}
+
   /* ---------- screen 2 ---------- */
   .listhead,.row{display:grid;grid-template-columns:1.6fr 1fr 66px 40px;gap:8px;align-items:center}
   .listhead{font-size:12.5px;color:var(--muted);padding:0 2px 8px;font-weight:600}
@@ -239,14 +244,24 @@
     BATCH_ID: 'lab-grading'
   };
 
+  /* اسم الدفعة اللي بيظهر جنب الاسم. sheet2 بتتضاف هنا لما شيت الدفعة التانية يوصل. */
+  var COHORT_LABEL = { sheet1: 'لائحة 2020', sheet2: 'لائحة 2003' };
+
   var PARAMS = new URLSearchParams(location.search);
   var DEMO = PARAMS.get('demo') === '1';
-  var LS_PASS = 'grades.pass';
-  var LS_LAST = 'grades.lastName';
-  var LS_DEMO = 'grades.demo.entries';
-  var POLL_MS = 4000;
 
-  var state = { entries: [], rows: {}, screen: 1, busy: false };
+  var LS_PASS  = 'grades.pass';
+  var LS_GATE  = 'grades.gate_ok';
+  var LS_LAST  = 'grades.lastName';
+  var LS_ROWS  = 'grades.rows.v2';
+  var LS_QUEUE = 'grades.queue.v2';
+  var LS_STUD  = 'grades.students.v2';
+  var LS_STUD_AT = 'grades.students_at';
+
+  var SYNC_MS = 8000;
+  var STUDENTS_TTL = 30 * 60 * 1000;
+
+  var state = { rows: [], ops: [], screen: 1, online: true, syncing: false, lastSync: 0 };
 
   /* =======================================================================
      أدوات مساعدة
@@ -269,17 +284,43 @@
     return String(s == null ? '' : s).replace(/[٠-٩۰-۹]/g, function (d) { return AR_DIGITS[d]; });
   }
 
-  function cleanName(v) {
-    return toLatinDigits(v).replace(/\s+/g, ' ').trim();
-  }
+  function cleanName(v) { return toLatinDigits(v).replace(/\s+/g, ' ').trim(); }
 
   function cleanGrade(v) {
-    var s = toLatinDigits(v).replace(/\u066B/g, '.').replace(/[,\u060C]/g, '.').replace(/\s+/g, '').trim();
-    return s;
+    return toLatinDigits(v).replace(/\u066B/g, '.').replace(/[,\u060C]/g, '.').replace(/\s+/g, '').trim();
+  }
+
+  function tsVal(s) { var t = Date.parse(s || ''); return isNaN(t) ? 0 : t; }
+
+  function byCreated(a, b) { return tsVal(a.created_at) - tsVal(b.created_at); }
+
+  function newId() {
+    try { if (window.crypto && crypto.randomUUID) { return crypto.randomUUID(); } } catch (e) {}
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+      var r = Math.random() * 16 | 0, v = c === 'x' ? r : ((r & 3) | 8);
+      return v.toString(16);
+    });
+  }
+
+  function lsGet(k, dflt) {
+    try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : dflt; } catch (e) { return dflt; }
+  }
+  function lsSet(k, v) {
+    try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; }
+  }
+
+  function cohortLabel(id) { return id ? (COHORT_LABEL[id] || id) : ''; }
+
+  /* الدفعة بتاعة سطر طالب: القيمة اللي من قاعدة البيانات، ولو العمود لسه مش موجود
+     وفي دفعة واحدة مظبوطة، بنستخدمها. */
+  function rowCohort(r) {
+    if (r && r.cohort) { return r.cohort; }
+    var keys = Object.keys(COHORT_LABEL);
+    return keys.length === 1 ? keys[0] : '';
   }
 
   /* =======================================================================
-     طبقة التخزين: Supabase أو تجريبي محلي
+     الشبكة
      ======================================================================= */
   var pass = '';
   try { pass = localStorage.getItem(LS_PASS) || ''; } catch (e) { pass = ''; }
@@ -301,15 +342,18 @@
 
   async function req(path, opts) {
     opts = opts || {};
+    var headers = Object.assign(apiHeaders(), opts.headers || {});
+    if (opts.prefer) { headers['Prefer'] = opts.prefer; }
     var res;
     try {
       res = await fetch(CFG.SUPABASE_URL + '/rest/v1/' + path, {
         method: opts.method || 'GET',
-        headers: Object.assign(apiHeaders(), opts.headers || {}),
+        headers: headers,
         body: opts.body ? JSON.stringify(opts.body) : undefined,
         cache: 'no-store'
       });
     } catch (netErr) {
+      state.online = false;
       throw ApiError('مفيش اتصال بالإنترنت', 0);
     }
     var text = await res.text();
@@ -322,109 +366,294 @@
     return data;
   }
 
-  var supabaseStore = {
-    demo: false,
-    verify: async function (candidate) {
-      var saved = pass;
-      pass = candidate;
-      try {
-        var ok = await req('rpc/grades_verify', { method: 'POST', body: {} });
-        return ok === true;
-      } finally { pass = saved; }
-    },
-    list: async function () {
-      return await req('grades_entries?select=id,name,grade,created_at,updated_at&order=created_at.asc');
-    },
-    add: async function (name, grade, seat) {
-      var body = { name: name, grade: grade, batch_id: CFG.BATCH_ID };
-      if (seat) { body.seat_no = seat; }
-      try {
-        var rows = await req('grades_entries', {
-          method: 'POST',
-          headers: { 'Prefer': 'return=representation' },
-          body: [body]
-        });
-        return rows && rows[0];
-      } catch (err) {
-        // لو عمود seat_no لسه مش موجود، بنحفظ من غيره عادي
-        if (seat && err && /seat_no/i.test(err.message || '')) {
-          delete body.seat_no;
-          var rows2 = await req('grades_entries', {
-            method: 'POST',
-            headers: { 'Prefer': 'return=representation' },
-            body: [body]
-          });
-          return rows2 && rows2[0];
-        }
-        throw err;
+  /* =======================================================================
+     التخزين المحلي والطابور
+     ======================================================================= */
+  function loadLocal() {
+    state.rows = lsGet(LS_ROWS, []) || [];
+    state.ops = lsGet(LS_QUEUE, []) || [];
+    state.rows.sort(byCreated);
+  }
+  function saveRows() { lsSet(LS_ROWS, state.rows); }
+  function saveOps() { lsSet(LS_QUEUE, state.ops); }
+
+  function findRow(id) {
+    for (var i = 0; i < state.rows.length; i++) { if (state.rows[i].id === id) { return state.rows[i]; } }
+    return null;
+  }
+
+  function refreshPending() {
+    var pend = {};
+    state.ops.forEach(function (o) { if (o.kind !== 'export') { pend[o.id] = true; } });
+    state.rows.forEach(function (r) { r.pending = !!pend[r.id]; });
+  }
+
+  function enqueue(op) {
+    op.opid = op.opid || newId();
+    op.ts = op.ts || new Date().toISOString();
+    state.ops.push(op);
+    saveOps();
+    refreshPending();
+    if (state.online && !DEMO) { flushSoon(); }
+  }
+
+  var flushTimer = null;
+  function flushSoon() {
+    clearTimeout(flushTimer);
+    flushTimer = setTimeout(function () { syncNow(); }, 400);
+  }
+
+  /* =======================================================================
+     عمليات محلية: الحفظ والتعديل والحذف بتتكتب على الجهاز الأول
+     ======================================================================= */
+  function localSave(name, grade, seat, cohort) {
+    var now = new Date().toISOString();
+    var row = {
+      id: newId(), name: name, grade: grade,
+      seat_no: seat || '', cohort: cohort || '',
+      created_at: now, updated_at: now, pending: true
+    };
+    state.rows.push(row);
+    state.rows.sort(byCreated);
+    saveRows();
+    enqueue({ kind: 'insert', id: row.id, row: { name: name, grade: grade, seat_no: row.seat_no, cohort: row.cohort } });
+    return row;
+  }
+
+  function localEdit(id, patch) {
+    var r = findRow(id);
+    if (!r) { return; }
+    Object.keys(patch).forEach(function (k) { r[k] = patch[k]; });
+    r.updated_at = new Date().toISOString();
+    r.pending = true;
+    saveRows();
+    // لو فيه تعديل قديم في الطابور على نفس السطر، منكررهوش
+    state.ops = state.ops.filter(function (o) { return !(o.kind === 'update' && o.id === id); });
+    // بنبعت حالة السطر كاملة: لو اتعمل أكتر من تعديل ورا بعض، آخر واحد بيبقى فيه كل التغييرات
+    enqueue({ kind: 'update', id: id, patch: {
+      name: r.name, grade: r.grade, seat_no: r.seat_no || '', cohort: r.cohort || ''
+    } });
+  }
+
+  function localRemove(id) {
+    state.rows = state.rows.filter(function (r) { return r.id !== id; });
+    // لو السطر لسه ما اترفعش، مفيش داعي نبعت حذف
+    var wasLocalOnly = state.ops.some(function (o) { return o.kind === 'insert' && o.id === id; });
+    state.ops = state.ops.filter(function (o) { return o.id !== id; });
+    saveRows();
+    if (wasLocalOnly) { saveOps(); refreshPending(); return; }
+    enqueue({ kind: 'delete', id: id });
+  }
+
+  function localExport(who) {
+    var id = newId();
+    enqueue({ kind: 'export', id: id, who: who || '' });
+    return id;
+  }
+
+  /* =======================================================================
+     الدفع للسيرفر
+     ======================================================================= */
+  async function patchRow(id, patch) {
+    var rows = await req('grades_entries?id=eq.' + encodeURIComponent(id), {
+      method: 'PATCH', prefer: 'return=representation', body: patch
+    });
+    return rows && rows[0];
+  }
+
+  async function pushInsert(op) {
+    var body = { id: op.id, name: op.row.name, grade: op.row.grade, batch_id: CFG.BATCH_ID };
+    if (op.row.seat_no) { body.seat_no = op.row.seat_no; }
+    if (op.row.cohort) { body.cohort = op.row.cohort; }
+    try {
+      await req('grades_entries', { method: 'POST', prefer: 'return=minimal', body: [body] });
+    } catch (err) {
+      if (err.status === 409) {
+        // السطر كان اتحفظ قبل كده (الطابور اتعاد) — بنحدّثه بدل ما نوقف
+        await patchRow(op.id, { name: body.name, grade: body.grade });
+        return;
       }
-    },
-    update: async function (id, patch) {
-      await req('grades_entries?id=eq.' + encodeURIComponent(id), {
-        method: 'PATCH',
-        headers: { 'Prefer': 'return=minimal' },
-        body: patch
-      });
-    },
-    remove: async function (id) {
-      var rows = await req('grades_entries?id=eq.' + encodeURIComponent(id), {
-        method: 'DELETE',
-        headers: { 'Prefer': 'return=representation' }
-      });
-      // لو قاعدة البيانات رفضت الحذف (مفيش policy) بترجع مصفوفة فاضية بدون خطأ
-      if (!rows || !rows.length) {
-        throw ApiError('قاعدة البيانات رفضت الحذف. لازم تشغّل ملف SQL المحدّث في Supabase الأول.', 0);
-      }
-    },
-    requestExport: async function (who) {
+      var changed = false;
+      if (body.cohort && /cohort/i.test(err.message || '')) { delete body.cohort; changed = true; }
+      if (body.seat_no && /seat_no/i.test(err.message || '')) { delete body.seat_no; changed = true; }
+      if (!changed) { throw err; }
+      await req('grades_entries', { method: 'POST', prefer: 'return=minimal', body: [body] });
+    }
+  }
+
+  async function pushUpdate(op) {
+    var patch = Object.assign({}, op.patch);
+    var rows;
+    try {
+      rows = await patchRow(op.id, patch);
+    } catch (err) {
+      if (err.status === 400 && /cohort/i.test(err.message || '') && 'cohort' in patch) {
+        delete patch.cohort;
+        rows = await patchRow(op.id, patch);
+      } else { throw err; }
+    }
+    // مصفوفة فاضية = السطر مش موجود على السيرفر (اتمسح من جهاز تاني).
+    // مش بنرجّعه، التعديل بيسقط مع السطر.
+    return rows;
+  }
+
+  async function pushDelete(op) {
+    var rows = await req('grades_entries?id=eq.' + encodeURIComponent(op.id), {
+      method: 'DELETE', prefer: 'return=representation'
+    });
+    if (rows && rows.length) { return; }
+    var still = await req('grades_entries?select=id&id=eq.' + encodeURIComponent(op.id));
+    if (still && still.length) {
+      throw new Error('قاعدة البيانات رفضت الحذف. شغّل ملف SQL المحدّث في Supabase.');
+    }
+  }
+
+  async function pushExport(op) {
+    try {
       await req('grades_export_requests', {
-        method: 'POST',
-        headers: { 'Prefer': 'return=minimal' },
-        body: [{ batch_id: CFG.BATCH_ID, status: 'pending', requested_by: who || '' }]
+        method: 'POST', prefer: 'return=minimal',
+        body: [{ id: op.id, batch_id: CFG.BATCH_ID, status: 'pending', requested_by: op.who || '' }]
       });
+    } catch (err) {
+      if (err.status === 409) { return; }
+      throw err;
     }
-  };
-
-  function demoRead() {
-    try { return JSON.parse(localStorage.getItem(LS_DEMO) || '[]'); } catch (e) { return []; }
   }
-  function demoWrite(list) {
-    try { localStorage.setItem(LS_DEMO, JSON.stringify(list)); } catch (e) {}
-  }
-  function uid() { return 'd' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
 
-  var demoStore = {
-    demo: true,
-    verify: async function () { return true; },
-    list: async function () {
-      return demoRead().sort(function (a, b) { return a.created_at < b.created_at ? -1 : 1; });
-    },
-    add: async function (name, grade, seat) {
-      var list = demoRead();
-      var row = { id: uid(), name: name, grade: grade, seat_no: seat || '', created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
-      list.push(row); demoWrite(list);
-      return row;
-    },
-    update: async function (id, patch) {
-      var list = demoRead();
-      for (var i = 0; i < list.length; i++) {
-        if (list[i].id === id) {
-          list[i].name = patch.name != null ? patch.name : list[i].name;
-          list[i].grade = patch.grade != null ? patch.grade : list[i].grade;
-          list[i].updated_at = new Date().toISOString();
+  async function pushOp(op) {
+    if (op.kind === 'insert') { return await pushInsert(op); }
+    if (op.kind === 'update') { return await pushUpdate(op); }
+    if (op.kind === 'delete') { return await pushDelete(op); }
+    if (op.kind === 'export') { return await pushExport(op); }
+  }
+
+  var opErrorShown = {};
+  function noteOpError(op, err) {
+    var msg = (err && err.message) || 'خطأ';
+    if (opErrorShown[op.opid] === msg) { return; }
+    opErrorShown[op.opid] = msg;
+    toast('في سطر ما اترفعش: ' + msg, true);
+  }
+
+  async function flush() {
+    if (DEMO || !state.online || state.syncing || !pass) { return; }
+    if (!state.ops.length) { return; }
+    state.syncing = true;
+    var queue = state.ops.slice();
+    state.ops = [];
+    var failed = [];
+    for (var i = 0; i < queue.length; i++) {
+      var op = queue[i];
+      try {
+        await pushOp(op);
+        delete opErrorShown[op.opid];
+      } catch (err) {
+        if (err && err.status === 0) {
+          // الشبكة راحت في النص: الباقي كله يستنى
+          state.ops = queue.slice(i).concat(state.ops);
+          state.online = false;
+          break;
         }
+        if (err && (err.status === 401 || err.status === 403)) {
+          state.ops = queue.slice(i).concat(state.ops);
+          handleError(err);
+          break;
+        }
+        failed.push(op);
+        noteOpError(op, err);
       }
-      demoWrite(list);
-    },
-    remove: async function (id) {
-      demoWrite(demoRead().filter(function (x) { return x.id !== id; }));
-    },
-    requestExport: async function (who) {
-      await new Promise(function (r) { setTimeout(r, 300); });
     }
-  };
+    if (failed.length) { state.ops = failed.concat(state.ops); }
+    saveOps();
+    refreshPending();
+    saveRows();
+    state.syncing = false;
+    updateNet();
+  }
 
-  var store = DEMO ? demoStore : supabaseStore;
+  async function pull() {
+    if (DEMO || !state.online || !pass) { return; }
+    var rows;
+    try {
+      rows = await req('grades_entries?select=id,name,grade,seat_no,cohort,created_at,updated_at&order=created_at.asc');
+    } catch (err) {
+      if (err.status === 400 && /cohort/i.test(err.message || '')) {
+        rows = await req('grades_entries?select=id,name,grade,seat_no,created_at,updated_at&order=created_at.asc');
+      } else { throw err; }
+    }
+    mergeServer(rows || []);
+    state.lastSync = Date.now();
+  }
+
+  function mergeServer(serverRows) {
+    var byId = {}, onServer = {};
+    state.rows.forEach(function (r) { byId[r.id] = r; });
+    serverRows.forEach(function (s) {
+      onServer[s.id] = true;
+      var local = byId[s.id];
+      // السطر اللي لسه في الطابور: نسختنا المحلية هي اللي هتتبعت، مش بنستبدلها
+      if (local && local.pending) { return; }
+      byId[s.id] = {
+        id: s.id, name: s.name, grade: s.grade,
+        seat_no: s.seat_no || '', cohort: s.cohort || '',
+        created_at: s.created_at, updated_at: s.updated_at, pending: false
+      };
+    });
+    var out = [];
+    Object.keys(byId).forEach(function (id) {
+      var r = byId[id];
+      if (!r.pending && !onServer[id]) { return; }   // اتشال من على السيرفر
+      out.push(r);
+    });
+    out.sort(byCreated);
+    state.rows = out;
+    saveRows();
+  }
+
+  async function syncNow() {
+    if (DEMO) { render(); return; }
+    state.online = state.online && (navigator.onLine !== false);
+    if (!state.online) { updateNet(); render(); return; }
+    try {
+      await flush();
+      await pull();
+      state.online = true;
+    } catch (err) {
+      if (err && err.status === 0) { state.online = false; }
+      else { handleError(err); }
+    }
+    render();
+    updateNet();
+  }
+
+  /* =======================================================================
+     الطلبة: نسخة محلية عشان الاقتراحات تشتغل من غير نت
+     ======================================================================= */
+  var studentsCache = lsGet(LS_STUD, []) || [];
+
+  async function loadStudents(force) {
+    if (DEMO || !state.online || !pass) { return; }
+    var at = Number(lsGet(LS_STUD_AT, 0)) || 0;
+    // لو الكاش قديم من غير عمود الدفعة (قبل تشغيل ملف SQL الجديد) بنحدّثه أسرع
+    var lacksCohort = studentsCache.length && studentsCache[0].cohort === undefined;
+    var ttl = lacksCohort ? 10 * 60 * 1000 : STUDENTS_TTL;
+    if (!force && studentsCache.length && (Date.now() - at) < ttl) { return; }
+    try {
+      var rows;
+      try {
+        rows = await req('students?select=full_name,seat_no,cohort,search_key&order=full_name.asc&limit=1000');
+      } catch (err) {
+        if (err.status === 400 && /cohort/i.test(err.message || '')) {
+          rows = await req('students?select=full_name,seat_no,search_key&order=full_name.asc&limit=1000');
+        } else { throw err; }
+      }
+      if (rows && rows.length) {
+        studentsCache = rows;
+        lsSet(LS_STUD, rows);
+        lsSet(LS_STUD_AT, Date.now());
+      }
+    } catch (e) { /* مفيش نت: بنكمل بالكاش */ }
+  }
 
   /* =======================================================================
      الشاشات
@@ -438,9 +667,9 @@
       b.classList.toggle('active', Number(b.getAttribute('data-screen')) === n);
     });
     window.scrollTo(0, 0);
-    if (n === 2 || n === 3) refresh();
-    if (n === 3) updateExportSummary();
-    if (n === 1) $('#nameInput').focus();
+    if (n === 2) { render(); }
+    if (n === 3) { updateExportSummary(); }
+    if (n === 1) { $('#nameInput').focus(); }
   }
 
   Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
@@ -449,10 +678,11 @@
 
   /* =======================================================================
      اقتراحات الاسم (type-ahead)
-     الأسماء بتيجي من جدول students في قاعدة البيانات ورا كلمة المرور،
-     مش متخزنة في الصفحة.
+     الأسماء بتيجي من جدول students ورا كلمة المرور، وبتتحفظ نسخة على الجهاز
+     عشان الاقتراحات تشتغل من غير نت.
      ======================================================================= */
   var pickedSeat = '';
+  var pickedCohort = '';
   var suggTimer = null;
   var suggSeq = 0;
 
@@ -494,6 +724,13 @@
       var n = document.createElement('span');
       n.className = 'sn';
       n.textContent = row.full_name;
+      var cid = rowCohort(row);
+      if (cid) {
+        var c = document.createElement('span');
+        c.className = 'sc';
+        c.textContent = ' · ' + cohortLabel(cid);
+        n.appendChild(c);
+      }
       var s = document.createElement('span');
       s.className = 'ss';
       s.textContent = row.seat_no;
@@ -502,7 +739,8 @@
       b.addEventListener('mousedown', function (e) { e.preventDefault(); });
       b.addEventListener('click', function () {
         $('#nameInput').value = row.full_name;
-        pickedSeat = row.seat_no;
+        pickedSeat = row.seat_no || '';
+        pickedCohort = rowCohort(row);
         setPickHint(row.seat_no, row.full_name);
         hideSugg();
         $('#gradeInput').focus();
@@ -512,30 +750,29 @@
     box.classList.remove('hidden');
   }
 
-  async function fetchSugg(text) {
+  function fetchSugg(text) {
     var key = normForSearch(text);
     if (key.length < 2) { hideSugg(); return; }
-    var words = key.split(' ').filter(Boolean);
-    var pattern = key + '*';
+    // مطابقة من أول الاسم: النص المكتوب بترتيبه لازم يبدأ بيه مفتاح البحث
+    var typed = key.replace(/[^0-9A-Za-z\u0621-\u064A ]/g, '').replace(/\s+/g, ' ').trim();
+    if (typed.length < 2) { hideSugg(); return; }
     var seq = ++suggSeq;
-    var rows = null;
-    try {
-      rows = await req('students?select=full_name,seat_no&search_key=like.' +
-        encodeURIComponent(pattern) + '&order=full_name.asc&limit=8');
-    } catch (err) {
-      // الاقتراحات مابتعطلش الحفظ ولا بتفتح شاشة كلمة المرور
-      hideSugg();
-      return;
+    var hits = [];
+    for (var i = 0; i < studentsCache.length; i++) {
+      var st = studentsCache[i];
+      var k = st.search_key || normForSearch(st.full_name);
+      if (k.indexOf(typed) === 0) { hits.push(st); }
     }
-    if (seq !== suggSeq) return;
-    renderSugg(rows);
+    hits.sort(function (a, b) { return String(a.full_name).localeCompare(String(b.full_name), 'ar'); });
+    if (seq !== suggSeq) { return; }
+    renderSugg(hits.slice(0, 8));
   }
 
   $('#nameInput').addEventListener('input', function () {
-    if (pickedSeat) { pickedSeat = ''; setPickHint(''); }
+    if (pickedSeat || pickedCohort) { pickedSeat = ''; pickedCohort = ''; setPickHint(''); }
     clearTimeout(suggTimer);
     var v = $('#nameInput').value;
-    suggTimer = setTimeout(function () { fetchSugg(v); }, 220);
+    suggTimer = setTimeout(function () { fetchSugg(v); }, 180);
   });
   $('#nameInput').addEventListener('keydown', function (e) {
     if (e.key === 'Escape') { hideSugg(); }
@@ -554,9 +791,10 @@
       if (hint.textContent) { hint.className = 'hint'; hint.textContent = ''; }
     });
   });
-  form.addEventListener('submit', async function (ev) {
+
+  form.addEventListener('submit', function (ev) {
     ev.preventDefault();
-    if (state.busy) return;
+    if (state.busy) { return; }
     var name = cleanName($('#nameInput').value);
     var grade = cleanGrade($('#gradeInput').value);
     var hint = $('#saveHint');
@@ -565,34 +803,22 @@
     if (!grade.length) { hint.className = 'hint bad'; hint.textContent = 'اكتب الدرجة.'; $('#gradeInput').focus(); return; }
     if (grade.length > 12) { hint.className = 'hint bad'; hint.textContent = 'الدرجة طويلة أوي.'; return; }
 
-    state.busy = true;
-    $('#saveBtn').disabled = true;
-    hint.className = 'hint';
-    hint.textContent = 'جارٍ الحفظ…';
+    localSave(name, grade, pickedSeat, pickedCohort);
+    try { localStorage.setItem(LS_LAST, name); } catch (e) {}
 
-    try {
-      var row = await store.add(name, grade, pickedSeat);
-      if (row && row.id) {
-        state.entries.push(row);
-        if (state.screen === 2) renderList();
-      }
-      try { localStorage.setItem(LS_LAST, name); } catch (e) {}
-      hint.className = 'hint ok';
-      hint.textContent = 'تم حفظ درجة ' + name + ' (' + grade + ').' + (pickedSeat ? ' رقم الجلوس ' + pickedSeat + '.' : '');
-      pickedSeat = '';
-      setPickHint('');
-      hideSugg();
-      $('#nameInput').value = '';
-      $('#gradeInput').value = '';
-      $('#nameInput').focus();
-    } catch (err) {
-      handleError(err);
-      hint.className = 'hint bad';
-      hint.textContent = 'ماحصلش الحفظ: ' + (err.message || 'خطأ');
-    } finally {
-      state.busy = false;
-      $('#saveBtn').disabled = false;
-    }
+    hint.className = 'hint ok';
+    hint.textContent = 'تم حفظ درجة ' + name + ' (' + grade + ').' +
+      (pickedSeat ? ' رقم الجلوس ' + pickedSeat + '.' : '') +
+      (state.online ? '' : ' محفوظة على الجهاز وهتترفع أول ما النت يرجع.');
+    pickedSeat = '';
+    pickedCohort = '';
+    setPickHint('');
+    hideSugg();
+    $('#nameInput').value = '';
+    $('#gradeInput').value = '';
+    $('#nameInput').focus();
+    render();
+    updateNet();
   });
 
   /* =======================================================================
@@ -605,12 +831,22 @@
     var el = document.createElement('div');
     el.className = 'row';
 
+    var nameCell = document.createElement('div');
+    nameCell.className = 'namecell';
+
     var name = document.createElement('input');
     name.className = 'inp';
     name.type = 'text';
     name.dir = 'auto';
     name.value = it.name;
     name.setAttribute('aria-label', 'الاسم');
+
+    var tag = document.createElement('span');
+    tag.className = 'ctag';
+    tag.textContent = cohortLabel(rowCohort(it));
+
+    nameCell.appendChild(name);
+    nameCell.appendChild(tag);
 
     var grade = document.createElement('input');
     grade.className = 'inp grade';
@@ -622,10 +858,10 @@
     var st = document.createElement('span');
     st.className = 'state';
 
-    var r = { id: it.id, el: el, name: name, grade: grade, state: st, dirty: false };
+    var r = { id: it.id, el: wrap, name: name, grade: grade, state: st, dirty: false, orig: it.name };
 
     function mark() {
-      if (!r.dirty) { r.dirty = true; }
+      r.dirty = true;
       el.classList.remove('ok', 'bad');
       el.classList.add('pending');
       st.className = 'state pending';
@@ -634,8 +870,8 @@
     name.addEventListener('input', mark);
     grade.addEventListener('input', mark);
 
-    async function commit() {
-      if (!r.dirty) return;
+    function commit() {
+      if (!r.dirty) { return; }
       var n = cleanName(name.value);
       var g = cleanGrade(grade.value);
       if (n.length < 2 || !g.length) {
@@ -647,31 +883,17 @@
       }
       name.value = n;
       grade.value = g;
-      r.dirty = false;
-      st.className = 'state pending';
-      st.textContent = 'حفظ…';
-      el.classList.remove('ok', 'bad');
-      el.classList.add('pending');
-      try {
-        await store.update(r.id, { name: n, grade: g });
-        for (var i = 0; i < state.entries.length; i++) {
-          if (state.entries[i].id === r.id) { state.entries[i].name = n; state.entries[i].grade = g; }
-        }
-        st.className = 'state ok';
-        st.textContent = 'تم';
-        el.classList.remove('pending', 'bad');
-        el.classList.add('ok');
-        setTimeout(function () {
-          if (!r.dirty && st.textContent === 'تم') { st.textContent = ''; el.classList.remove('ok'); }
-        }, 2200);
-      } catch (err) {
-        st.className = 'state bad';
-        st.textContent = 'خطأ';
-        el.classList.remove('pending', 'ok');
-        el.classList.add('bad');
-        r.dirty = true;
-        handleError(err);
+      var patch = { name: n, grade: g };
+      if (n !== r.orig) {
+        // الاسم اتغير: رقم الجلوس والدفعة اللي اتاخدوا من الاقتراح القديم مش بتوع السطر ده
+        patch.seat_no = '';
+        patch.cohort = '';
       }
+      r.orig = n;
+      r.dirty = false;
+      localEdit(r.id, patch);
+      render();
+      updateNet();
     }
 
     name.addEventListener('blur', commit);
@@ -682,7 +904,7 @@
       });
     });
 
-    el.appendChild(name);
+    el.appendChild(nameCell);
     el.appendChild(grade);
     el.appendChild(st);
 
@@ -725,111 +947,129 @@
       ask(bar.classList.contains('hidden'));
     });
     no.addEventListener('click', function () { ask(false); });
-    yes.addEventListener('click', async function () {
-      yes.disabled = true;
-      no.disabled = true;
-      q.textContent = 'جارٍ الحذف…';
-      try {
-        await store.remove(r.id);
-        wrap.remove();
-        delete state.rows[r.id];
-        state.entries = state.entries.filter(function (x) { return x.id !== r.id; });
-        $('#count').textContent = state.entries.length;
-        $('#empty').classList.toggle('hidden', state.entries.length > 0);
-        if (state.screen === 3) updateExportSummary();
-        toast('تم حذف الإدخال');
-      } catch (err) {
-        handleError(err);
-        yes.disabled = false;
-        no.disabled = false;
-        q.textContent = 'ماحصلش الحذف. جرب تاني.';
-        ask(true);
-      }
+    yes.addEventListener('click', function () {
+      localRemove(r.id);
+      delete stateRows[r.id];
+      wrap.remove();
+      render();
+      updateNet();
+      toast(state.online ? 'تم حذف الإدخال' : 'الحذف محفوظ على الجهاز وهيتنفذ أول ما النت يرجع');
     });
     el.appendChild(del);
 
     wrap.appendChild(el);
     wrap.appendChild(bar);
-    r.el = wrap;
     return r;
   }
 
-  function renderList() {
+  var stateRows = {};
+
+  function render() {
     var list = $('#list');
     var seen = {};
 
-    state.entries.forEach(function (it) {
+    state.rows.forEach(function (it) {
       seen[it.id] = true;
-      var r = state.rows[it.id];
+      var r = stateRows[it.id];
       if (!r) {
         r = makeRow(it);
-        state.rows[it.id] = r;
+        stateRows[it.id] = r;
         list.appendChild(r.el);
       } else if (!r.dirty && document.activeElement !== r.name && document.activeElement !== r.grade) {
-        if (r.name.value !== it.name) r.name.value = it.name;
-        if (r.grade.value !== it.grade) r.grade.value = it.grade;
+        if (r.name.value !== it.name) { r.name.value = it.name; }
+        if (r.grade.value !== it.grade) { r.grade.value = it.grade; }
+      }
+      if (r && r.el) {
+        var rowEl = r.el.querySelector('.row');
+        var st = r.el.querySelector('.state');
+        var tagEl = r.el.querySelector('.ctag');
+        if (tagEl && tagEl.textContent !== cohortLabel(rowCohort(it))) { tagEl.textContent = cohortLabel(rowCohort(it)); }
+        if (!r.dirty && rowEl && st) {
+          if (it.pending) {
+            rowEl.classList.remove('ok', 'bad');
+            rowEl.classList.add('pending');
+            st.className = 'state pending';
+            st.textContent = 'لم يُرسل';
+          } else if (st.textContent === 'لم يُرسل' || st.textContent === 'محفوظ') {
+            rowEl.classList.remove('pending', 'bad');
+            rowEl.classList.add('ok');
+            st.className = 'state ok';
+            st.textContent = 'تم';
+            (function (rowEl2, st2) {
+              setTimeout(function () {
+                if (st2.textContent === 'تم') { st2.textContent = ''; rowEl2.classList.remove('ok'); }
+              }, 2200);
+            })(rowEl, st);
+          }
+        }
       }
     });
 
-    Object.keys(state.rows).forEach(function (id) {
+    Object.keys(stateRows).forEach(function (id) {
       if (!seen[id]) {
-        var r = state.rows[id];
-        if (!r.dirty) { r.el.remove(); delete state.rows[id]; }
+        var r = stateRows[id];
+        if (!r.dirty) { r.el.remove(); delete stateRows[id]; }
       }
     });
 
-    $('#count').textContent = state.entries.length;
-    $('#empty').classList.toggle('hidden', state.entries.length > 0);
+    $('#count').textContent = state.rows.length;
+    $('#empty').classList.toggle('hidden', state.rows.length > 0);
+    if (state.screen === 3) { updateExportSummary(); }
   }
 
-  async function refresh() {
-    try {
-      var rows = await store.list();
-      state.entries = Array.isArray(rows) ? rows : [];
-      renderList();
-      if (state.screen === 3) updateExportSummary();
-      $('#syncNote').textContent = 'متزامن ' + new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
-    } catch (err) {
-      handleError(err);
+  function updateNet() {
+    var el = $('#syncNote');
+    var unsent = 0, exports = 0;
+    state.ops.forEach(function (o) {
+      if (o.kind === 'export') { exports++; } else { unsent++; }
+    });
+    var bits = [];
+    if (!state.online) { bits.push('بدون نت'); }
+    else if (state.lastSync) {
+      bits.push('متزامن ' + new Date(state.lastSync).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }));
     }
+    if (unsent) { bits.push(unsent + ' إدخال في الانتظار'); }
+    if (exports) { bits.push('طلب الملف في الانتظار'); }
+    el.textContent = bits.join(' · ');
   }
 
   function updateExportSummary() {
-    var n = state.entries.length;
-    $('#exportSummary').textContent = n
-      ? ('الملف هيتبني من ' + n + ' إدخال محفوظ، والدرجات بتتكتب في عمود «الدرجة» في شيت رابعة قوي.')
+    var n = state.rows.length;
+    var unsent = state.ops.filter(function (o) { return o.kind !== 'export'; }).length;
+    var txt = n
+      ? ('الملف هيتبني من ' + n + ' إدخال محفوظ، ودرجات كل دفعة بتتكتب في شيت الدفعة بتاعها.')
       : 'مفيش إدخالات محفوظة لحد الآن.';
+    if (unsent) { txt += ' فيه ' + unsent + ' إدخال لسه ما اترفعوش، وبيتبعتوا مع الطلب.'; }
+    $('#exportSummary').textContent = txt;
   }
 
   /* =======================================================================
      الشاشة 3: طلب التصدير
      ======================================================================= */
-  $('#sendBtn').addEventListener('click', async function () {
+  $('#sendBtn').addEventListener('click', function () {
     var btn = $('#sendBtn');
     var hint = $('#sendHint');
-    if (btn.disabled) return;
+    if (btn.disabled) { return; }
     btn.disabled = true;
-    hint.className = 'hint';
-    hint.textContent = 'جارٍ إرسال الطلب…';
     var who = '';
     try { who = localStorage.getItem(LS_LAST) || ''; } catch (e) {}
-    try {
-      await store.requestExport(who);
-      hint.className = 'hint ok';
-      hint.textContent = 'تم إرسال الطلب. الملف هيوصلك في الشات خلال دقائق قليلة.';
-      toast('تم إرسال طلب الملف');
-    } catch (err) {
-      handleError(err);
-      hint.className = 'hint bad';
-      hint.textContent = 'ماحصلش الإرسال: ' + (err.message || 'خطأ');
-    } finally {
-      setTimeout(function () { btn.disabled = false; }, 5000);
-    }
+    localExport(who);
+    hint.className = 'hint ok';
+    hint.textContent = state.online
+      ? 'تم إرسال الطلب. الملف هيوصلك في الشات خلال دقائق قليلة.'
+      : 'الطلب محفوظ على الجهاز وهيتبعت أول ما النت يرجع.';
+    toast(state.online ? 'تم إرسال طلب الملف' : 'الطلب محفوظ وهيتبعت أول ما النت يرجع');
+    updateNet();
+    setTimeout(function () { btn.disabled = false; }, 4000);
   });
 
   /* =======================================================================
      كلمة المرور
      ======================================================================= */
+  function gateOk() {
+    try { return localStorage.getItem(LS_GATE) === '1' && !!localStorage.getItem(LS_PASS); } catch (e) { return false; }
+  }
+
   function showGate(msg) {
     $('#gate').classList.remove('hidden');
     $('#gateHint').className = 'hint bad';
@@ -842,28 +1082,44 @@
   async function tryPass(candidate) {
     var ok = false;
     try {
-      ok = await store.verify(candidate);
+      var saved = pass;
+      pass = candidate;
+      try {
+        ok = await req('rpc/grades_verify', { method: 'POST', body: {} });
+      } finally { if (!ok) { pass = saved; } }
     } catch (err) {
       if (err.status === 401 || err.status === 404) {
         showGate('قاعدة البيانات لسه مش متظبطة. شغّل ملف SQL في Supabase الأول.');
         return false;
       }
-      showGate('مش قادر أتصل. اتأكد من النت وجرب تاني.');
+      if (err.status === 400) {
+        showGate('قاعدة البيانات لسه مش متظبطة. شغّل ملف SQL في Supabase الأول.');
+        return false;
+      }
+      showGate('أول مرة على الجهاز ده لازم نت. اتصل بالنت واكتب كلمة المرور مرة واحدة، وبعد كده هتشتغل من غيره.');
       return false;
     }
     if (!ok) { showGate('كلمة المرور غير صحيحة.'); return false; }
     pass = candidate;
-    try { localStorage.setItem(LS_PASS, candidate); } catch (e) {}
+    try {
+      localStorage.setItem(LS_PASS, candidate);
+      localStorage.setItem(LS_GATE, '1');
+    } catch (e) {}
     hideGate();
     return true;
   }
 
   $('#gateBtn').addEventListener('click', async function () {
     var v = $('#gateInput').value.trim();
-    if (!v) return;
+    if (!v) { return; }
     $('#gateBtn').disabled = true;
-    if (await tryPass(v)) { toast('تم الدخول'); refresh(); }
+    var ok = await tryPass(v);
     $('#gateBtn').disabled = false;
+    if (ok) {
+      toast('تم الدخول');
+      await syncNow();
+      await loadStudents(true);
+    }
   });
   $('#gateInput').addEventListener('keydown', function (e) {
     if (e.key === 'Enter') { e.preventDefault(); $('#gateBtn').click(); }
@@ -872,7 +1128,7 @@
   function handleError(err) {
     if (err && (err.status === 401 || err.status === 403)) {
       pass = '';
-      try { localStorage.removeItem(LS_PASS); } catch (e) {}
+      try { localStorage.removeItem(LS_PASS); localStorage.removeItem(LS_GATE); } catch (e) {}
       showGate('كلمة المرور غير صحيحة أو مسحوبة.');
       return;
     }
@@ -901,39 +1157,49 @@
      بدء التشغيل
      ======================================================================= */
   async function boot() {
-    if (DEMO) $('#demoBanner').classList.remove('hidden');
+    if (DEMO) { $('#demoBanner').classList.remove('hidden'); }
+    loadLocal();
+    refreshPending();
+    state.online = (navigator.onLine !== false);
     showScreen(1);
+    render();
+    updateNet();
 
-    if (DEMO) {
-      await refresh();
-    } else if (!pass) {
-      showGate('');
-    } else {
-      var ok = await store.verify(pass).catch(function (err) {
-        if (err.status === 401 || err.status === 404) {
-          showGate('قاعدة البيانات لسه مش متظبطة. شغّل ملف SQL في Supabase الأول.');
-        } else {
-          showGate('مش قادر أتصل. اتأكد من النت وجرب تاني.');
-        }
-        return null;
-      });
-      if (ok === false) { pass = ''; showGate('كلمة المرور غير صحيحة.'); }
-      else if (ok === true) { hideGate(); refresh(); }
-    }
+    window.addEventListener('online', function () {
+      state.online = true;
+      updateNet();
+      toast('النت رجع — جارٍ المزامنة');
+      syncNow();
+    });
+    window.addEventListener('offline', function () {
+      state.online = false;
+      updateNet();
+      toast('مفيش نت — الشغل بيتحفظ على الجهاز', true);
+    });
+
+    if (DEMO) { return; }
+
+    if (!gateOk()) { showGate(''); return; }
+
+    pass = localStorage.getItem(LS_PASS) || '';
+    hideGate();
+    await syncNow();
+    await loadStudents(true);
 
     setInterval(function () {
-      if (document.hidden) return;
-      if (state.screen === 1) return;
-      refresh();
-    }, POLL_MS);
+      if (document.hidden) { return; }
+      if (!gateOk()) { return; }
+      syncNow();
+    }, SYNC_MS);
 
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden && state.screen !== 1) refresh();
+      if (!document.hidden && gateOk()) { syncNow(); }
     });
   }
 
   boot();
 })();
+
 </script>
 </body>
 </html>
