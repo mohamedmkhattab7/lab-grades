@@ -181,11 +181,14 @@
   .filecard .fname{font-weight:700;color:var(--navy);font-size:15px;word-break:break-word}
   .filecard .fmeta{font-size:12.5px;color:var(--muted);margin-top:3px}
   .filecard .ffile{font-size:11px;color:#8a9bb0;margin-top:3px;word-break:break-word;direction:rtl}
-  .filecard .fbtns{display:flex;gap:6px;flex:0 0 auto}
-  .filecard .fbtn{display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--navy);cursor:pointer;padding:0}
-  .filecard .fbtn:active{background:#eef4fb}
-  .filecard .fbtn svg{width:18px;height:18px;display:block}
-  .filecard .open{display:block;width:100%;text-align:right;background:#fff;border:1px solid var(--line);border-radius:10px;padding:9px 12px;cursor:pointer;margin-top:10px;font-size:13px;color:var(--navy);font-weight:600}
+  .filecard{padding:0;overflow:hidden}
+  .fbody{display:block;width:100%;text-align:right;background:transparent;border:0;padding:12px;cursor:pointer;font-family:inherit;color:inherit}
+  .fbody:active{background:#f4f8fd}
+  .fopen{display:block;margin-top:9px;font-size:13px;color:var(--navy);font-weight:600;border:1px dashed #cfdaea;border-radius:9px;padding:9px 10px;text-align:center}
+  .ffoot{display:flex;padding:0 12px 12px}
+  .fdl{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-height:48px;padding:0 16px;border:1px solid var(--navy);border-radius:11px;background:var(--navy);color:#fff;font-family:inherit;font-size:14.5px;font-weight:700;cursor:pointer}
+  .fdl:active{background:var(--navy-2)}
+  .fdl svg{width:19px;height:19px;display:block;flex:0 0 auto}
   .missing{margin-top:18px;text-align:right}
   .missing h3{font-size:14px;color:var(--navy);margin:0 0 8px}
   .mblock{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:10px;background:#fffdf6}
@@ -1186,7 +1189,7 @@
       st.classList.add('hidden');
       hint.className = genFiles.length ? 'hint ok' : 'hint bad';
       hint.textContent = genFiles.length
-        ? ('الملفات جاهزة (' + genFiles.length + '). اضغط على أي ملف تشوف الدرجات اللي جواه، والأيقونات بتشارك أو بتنزّل.')
+        ? ('الملفات جاهزة (' + genFiles.length + '). اضغط على اسم الملف تشوف الدرجات اللي جواه، وزرار «تنزيل» بينزّله على جهازك.')
         : 'مفيش دفعات معروفة لحد الآن — تأكد إن اللوائح اتحمّلت في قاعدة البيانات.';
       if (genFiles.length) { toast('الملفات جاهزة'); }
     } catch (err) {
@@ -1516,7 +1519,7 @@
       genFiles.push({
         cohort: c, cohortLabel: label, rows: rows, missing: missing,
         total: list.length, graded: graded,
-        filename: 'رصد درجات المعمل - ' + label + ' - ' + dateStamp() + '.xlsx',
+        filename: 'grades-' + ((String(label).match(/[0-9]+/g) || []).join('-') || ('cohort-' + (genFiles.length + 1))) + '-' + dateStamp() + '.xlsx',
         blob: blob, url: ''
       });
     });
@@ -1524,35 +1527,28 @@
   }
 
   /* ---------- عرض الملفات ---------- */
-  var SHARE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4"/><path d="M15.4 6.5l-6.8 4"/></svg>';
   var DL_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>';
 
   function downloadFile(f) {
-    if (!f.url) { f.url = URL.createObjectURL(f.blob); }
-    var a = document.createElement('a');
-    a.href = f.url;
-    a.download = f.filename;
-    a.rel = 'noopener';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    toast('الملف اتنزّل على الجهاز: ' + f.filename);
-  }
-
-  async function shareFile(f) {
     try {
-      var file = new File([f.blob], f.filename, {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-      });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ files: [file], title: f.cohortLabel, text: 'درجات ' + f.cohortLabel });
-        return;
-      }
+      if (!f.url) { f.url = URL.createObjectURL(f.blob); }
+      var a = document.createElement('a');
+      var canDownload = ('download' in a);
+      a.href = f.url;
+      a.download = f.filename;
+      a.rel = 'noopener';
+      a.style.position = 'fixed';
+      a.style.left = '-9999px';
+      a.style.top = '0';
+      document.body.appendChild(a);
+      a.click();
+      // اللينك بيفضل في الصفحة شوية: في متصفحات بتبطّل التنزيل لو اتشال على طول
+      setTimeout(function () { if (a.parentNode) { a.parentNode.removeChild(a); } }, 4000);
+      if (!canDownload) { window.open(f.url, '_blank'); }
+      toast('الملف اتنزّل: ' + f.filename);
     } catch (err) {
-      if (err && err.name === 'AbortError') { return; }
+      toast('مش عارف أنزّل الملف: ' + ((err && err.message) || err), true);
     }
-    downloadFile(f);
-    toast('المتصفح مش بيدعم المشاركة — الملف اتنزّل، ابعته من ملفات الجهاز');
   }
 
   function renderFiles() {
@@ -1562,58 +1558,46 @@
     genFiles.forEach(function (f) {
       var card = document.createElement('div');
       card.className = 'filecard';
-      card.setAttribute('role', 'button');
-      card.tabIndex = 0;
 
-      var fh = document.createElement('div');
-      fh.className = 'fh';
-
-      var main = document.createElement('div');
-      main.className = 'fmain';
+      // الجزء اللي بيفتح المعاينة: زرار لوحده، ومفيهوش أي أيقونة جواه
+      var body = document.createElement('button');
+      body.type = 'button';
+      body.className = 'fbody';
       var nm = document.createElement('div');
       nm.className = 'fname';
       nm.textContent = f.cohortLabel;
       var mt = document.createElement('div');
       mt.className = 'fmeta';
       mt.textContent = 'درجات مكتوبة: ' + f.graded + ' من ' + stuGen(f.total);
-      main.appendChild(nm);
-      main.appendChild(mt);
+      var hint = document.createElement('span');
+      hint.className = 'fopen';
+      hint.textContent = 'اعرض الدرجات اللي جوه الملف';
+      body.appendChild(nm);
+      body.appendChild(mt);
+      body.appendChild(hint);
+      body.addEventListener('click', function () { openPreview(f); });
 
-      var btns = document.createElement('div');
-      btns.className = 'fbtns';
-      var share = document.createElement('button');
-      share.type = 'button';
-      share.className = 'fbtn';
-      share.title = 'مشاركة';
-      share.setAttribute('aria-label', 'مشاركة ' + f.cohortLabel);
-      share.innerHTML = SHARE_ICON;
+      // التنزيل: زرار لوحده تحت، مش جوه منطقة الضغط اللي بتفتح المعاينة
+      var foot = document.createElement('div');
+      foot.className = 'ffoot';
       var dl = document.createElement('button');
       dl.type = 'button';
-      dl.className = 'fbtn';
-      dl.title = 'تنزيل';
-      dl.setAttribute('aria-label', 'تنزيل ' + f.cohortLabel);
+      dl.className = 'fdl';
+      dl.setAttribute('aria-label', 'تنزيل ملف ' + f.cohortLabel);
       dl.innerHTML = DL_ICON;
-      btns.appendChild(share);
-      btns.appendChild(dl);
+      var lbl = document.createElement('span');
+      lbl.textContent = 'تنزيل';
+      dl.appendChild(lbl);
+      dl.addEventListener('pointerdown', function (ev) { ev.stopPropagation(); });
+      dl.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        downloadFile(f);
+      });
+      foot.appendChild(dl);
 
-      fh.appendChild(main);
-      fh.appendChild(btns);
-
-      var open = document.createElement('button');
-      open.type = 'button';
-      open.className = 'open';
-      open.textContent = 'اعرض الدرجات اللي جوه الملف (' + stuGen(f.total) + ')';
-
-      card.appendChild(fh);
-      card.appendChild(open);
-
-      function go(ev) { if (ev) { ev.stopPropagation(); } openPreview(f); }
-      open.addEventListener('click', go);
-      card.addEventListener('click', go);
-      card.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { go(ev); } });
-      share.addEventListener('click', function (ev) { ev.stopPropagation(); shareFile(f); });
-      dl.addEventListener('click', function (ev) { ev.stopPropagation(); downloadFile(f); });
-
+      card.appendChild(body);
+      card.appendChild(foot);
       box.appendChild(card);
     });
   }
@@ -1733,10 +1717,6 @@
 
     var actions = document.createElement('div');
     actions.className = 'pactions';
-    var share = document.createElement('button');
-    share.type = 'button';
-    share.className = 'btn sm ghost';
-    share.textContent = 'مشاركة';
     var dl = document.createElement('button');
     dl.type = 'button';
     dl.className = 'btn sm primary';
@@ -1745,10 +1725,8 @@
     close.type = 'button';
     close.className = 'btn sm';
     close.textContent = 'قفل';
-    share.addEventListener('click', function () { shareFile(f); });
     dl.addEventListener('click', function () { downloadFile(f); });
     close.addEventListener('click', function () { m.remove(); });
-    actions.appendChild(share);
     actions.appendChild(dl);
     actions.appendChild(close);
 
