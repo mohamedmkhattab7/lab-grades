@@ -54,7 +54,10 @@
   .sub{margin:0 0 12px;color:var(--muted);font-size:13.5px}
 
   /* ---------- screen 1 ---------- */
-  .grid2{display:grid;grid-template-columns:1.6fr 1fr;gap:10px;margin-bottom:12px}
+  .fields{display:block;margin-bottom:12px}
+  .fields > .f{margin-bottom:10px}
+  .g3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+  .g3 label.f > span{font-size:12px;margin-bottom:4px;font-weight:600;color:var(--navy)}
   label.f{display:block}
   label.f > span{display:block;font-size:13px;color:var(--muted);margin-bottom:5px}
   .inp{width:100%;padding:12px 12px;border:1px solid var(--line);border-radius:10px;background:#fbfdff;outline:none}
@@ -209,6 +212,27 @@
     .titles .t3{font-size:19px}
     .titles .t4{font-size:13.5px}
   }
+
+  /* ---------- تلات درجات: صفحة المراجعة ---------- */
+  .listhead{grid-template-columns:1fr auto 40px}
+  .row{grid-template-columns:1fr auto 40px;grid-template-areas:"name state del" "g g g";align-items:center;row-gap:8px}
+  .row .namecell{grid-area:name}
+  .row .state{grid-area:state}
+  .row .del{grid-area:del}
+  .row .g3{grid-area:g}
+  .row .g3 .inp{padding:10px 6px;font-size:15px}
+  @media (max-width:759px){
+    .row{grid-template-columns:1fr auto 40px}
+    .row .g3{gap:6px}
+    .row .g3 .inp{padding:9px 4px;font-size:14px}
+    .g3 label.f > span{font-size:11px}
+    /* جدول المعاينة: سبع أعمدة لازم تبان كلها على الموبايل */
+    .modal .sheet{padding:10px}
+    .modal .ptable{font-size:11.5px}
+    .modal .ptable th{font-size:11px}
+    .modal .ptable th,.modal .ptable td{padding:5px 4px}
+    .modal .ptable td.num{padding:5px 2px}
+  }
 </style>
 </head>
 <body>
@@ -238,7 +262,7 @@
   <!-- ================= SCREEN 1 ================= -->
   <section id="screen-1">
     <form class="card" id="entryForm" autocomplete="off">
-      <div class="grid2">
+      <div class="fields">
         <label class="f"><span>الاسم</span>
           <div class="namewrap">
             <input class="inp" id="nameInput" type="text" dir="auto" placeholder="اسم الطالب" autocomplete="off" autocapitalize="off" spellcheck="false" />
@@ -246,9 +270,17 @@
           </div>
           <div class="pickhint" id="pickHint"></div>
         </label>
-        <label class="f"><span>الدرجة</span>
-          <input class="inp grade" id="gradeInput" type="text" inputmode="decimal" placeholder="0" />
-        </label>
+        <div class="g3">
+          <label class="f"><span>درجة الدكتور</span>
+            <input class="inp grade" id="g1Input" type="text" inputmode="decimal" placeholder="0" />
+          </label>
+          <label class="f"><span>درجة المعيد</span>
+            <input class="inp grade" id="g2Input" type="text" inputmode="decimal" placeholder="0" />
+          </label>
+          <label class="f"><span>درجة الغياب</span>
+            <input class="inp grade" id="g3Input" type="text" inputmode="decimal" placeholder="0" />
+          </label>
+        </div>
       </div>
       <button class="btn primary wide" id="saveBtn" type="submit">حفظ</button>
       <div class="hint" id="saveHint"></div>
@@ -259,7 +291,7 @@
   <section id="screen-2" class="hidden">
     <div class="card">
       <div class="countbar"><span>عدد الإدخالات: <b id="count">0</b></span><span id="syncNote"></span></div>
-      <div class="listhead"><span>الاسم</span><span>الدرجة</span><span></span><span></span></div>
+      <div class="listhead"><span>اسم الطالب وتحته الدرجات التلاتة</span><span></span><span></span></div>
       <div id="list"></div>
       <div class="empty" id="empty">لا توجد إدخالات بعد.</div>
     </div>
@@ -316,10 +348,30 @@
   var LS_PASS  = 'lab4ta.pass';
   var LS_GATE  = 'lab4ta.gate_ok';
   var LS_LAST  = 'lab4ta.lastName';
-  var LS_ROWS  = 'lab4ta.rows.v1';
-  var LS_QUEUE = 'lab4ta.queue.v1';
+  var LS_ROWS  = 'lab4ta.rows.v2';
+  var LS_QUEUE = 'lab4ta.queue.v2';
   var LS_STUD  = 'lab4ta.students.v1';
   var LS_STUD_AT = 'lab4ta.students_at';
+
+  /* ترقية كاش النسخة القديمة (درجة واحدة) للتلات درجات، قبل أي قراءة.
+     السطور والطابور القديمين بيتنقلوا مرة واحدة: الدرجة القديمة على درجة المعيد. */
+  (function upgradeV1() {
+    try {
+      if (localStorage.getItem(LS_ROWS) || localStorage.getItem(LS_QUEUE)) { return; }
+      var oldRows = JSON.parse(localStorage.getItem('lab4ta.rows.v1') || '[]') || [];
+      var oldOps  = JSON.parse(localStorage.getItem('lab4ta.queue.v1') || '[]') || [];
+      if (!oldRows.length && !oldOps.length) { return; }
+      oldRows.forEach(function (r) { r.g1 = r.g1 || ''; r.g2 = r.g2 || r.grade || ''; r.g3 = r.g3 || ''; });
+      oldOps.forEach(function (o) {
+        if (o.row) { o.row.g1 = o.row.g1 || ''; o.row.g2 = o.row.g2 || o.row.grade || ''; o.row.g3 = o.row.g3 || ''; }
+        if (o.patch) { o.patch.g1 = o.patch.g1 || ''; o.patch.g2 = o.patch.g2 || o.patch.grade || ''; o.patch.g3 = o.patch.g3 || ''; }
+      });
+      localStorage.setItem(LS_ROWS, JSON.stringify(oldRows));
+      localStorage.setItem(LS_QUEUE, JSON.stringify(oldOps));
+      localStorage.removeItem('lab4ta.rows.v1');
+      localStorage.removeItem('lab4ta.queue.v1');
+    } catch (e) {}
+  })();
 
   var SYNC_MS = 8000;
   var STUDENTS_TTL = 30 * 60 * 1000;
@@ -351,6 +403,24 @@
 
   function cleanGrade(v) {
     return toLatinDigits(v).replace(/\u066B/g, '.').replace(/[,\u060C]/g, '.').replace(/\s+/g, '').trim();
+  }
+
+  /* درجة واحدة: رقم لو ينفع، ونص زي ما هو لو مش رقم */
+  function numOrText(g) {
+    var t = String(g == null ? '' : g).trim();
+    if (t === '') { return ''; }
+    var n = Number(toLatinDigits(t).replace(',', '.'));
+    return isNaN(n) ? t : n;
+  }
+
+  function sumOf(vals) {
+    var sum = 0;
+    vals.forEach(function (v) { if (typeof v === 'number') { sum += v; } });
+    return Math.round(sum * 1000) / 1000;
+  }
+
+  function gradeLine(g1, g2, g3) {
+    return 'د ' + (g1 || '—') + ' · م ' + (g2 || '—') + ' · غ ' + (g3 || '—');
   }
 
   function tsVal(s) { var t = Date.parse(s || ''); return isNaN(t) ? 0 : t; }
@@ -474,17 +544,17 @@
   /* =======================================================================
      عمليات محلية: الحفظ والتعديل والحذف بتتكتب على الجهاز الأول
      ======================================================================= */
-  function localSave(name, grade, seat, cohort) {
+  function localSave(name, g1, g2, g3, seat, cohort) {
     var now = new Date().toISOString();
     var row = {
-      id: newId(), name: name, grade: grade,
+      id: newId(), name: name, g1: g1, g2: g2, g3: g3,
       sn: seat || '', cohort: cohort || '',
       created_at: now, updated_at: now, pending: true
     };
     state.rows.push(row);
     state.rows.sort(byCreated);
     saveRows();
-    enqueue({ kind: 'insert', id: row.id, row: { name: name, grade: grade, sn: row.sn, cohort: row.cohort } });
+    enqueue({ kind: 'insert', id: row.id, row: { name: name, g1: g1, g2: g2, g3: g3, sn: row.sn, cohort: row.cohort } });
     invalidateFiles();
     return row;
   }
@@ -500,7 +570,7 @@
     state.ops = state.ops.filter(function (o) { return !(o.kind === 'update' && o.id === id); });
     // بنبعت حالة السطر كاملة: لو اتعمل أكتر من تعديل ورا بعض، آخر واحد بيبقى فيه كل التغييرات
     enqueue({ kind: 'update', id: id, patch: {
-      name: r.name, grade: r.grade, sn: r.sn || '', cohort: r.cohort || ''
+      name: r.name, g1: r.g1, g2: r.g2, g3: r.g3, sn: r.sn || '', cohort: r.cohort || ''
     } });
     invalidateFiles();
   }
@@ -527,7 +597,7 @@
   }
 
   async function pushInsert(op) {
-    var body = { id: op.id, name: op.row.name, grade: op.row.grade, batch_id: CFG.BATCH_ID };
+    var body = { id: op.id, name: op.row.name, g1: op.row.g1, g2: op.row.g2, g3: op.row.g3, batch_id: CFG.BATCH_ID };
     if (op.row.sn) { body.sn = op.row.sn; }
     if (op.row.cohort) { body.cohort = op.row.cohort; }
     try {
@@ -535,7 +605,7 @@
     } catch (err) {
       if (err.status === 409) {
         // السطر كان اتحفظ قبل كده (الطابور اتعاد) — بنحدّثه بدل ما نوقف
-        await patchRow(op.id, { name: body.name, grade: body.grade });
+        await patchRow(op.id, { name: body.name, g1: body.g1, g2: body.g2, g3: body.g3 });
         return;
       }
       var changed = false;
@@ -627,10 +697,12 @@
     if (DEMO || !state.online || !pass) { return; }
     var rows;
     try {
-      rows = await req('lab4ta_entries?select=id,name,grade,sn,cohort,created_at,updated_at&order=created_at.asc');
+      rows = await req('lab4ta_entries?select=id,name,g1,g2,g3,sn,cohort,created_at,updated_at&order=created_at.asc');
     } catch (err) {
       if (err.status === 400 && /cohort/i.test(err.message || '')) {
-        rows = await req('lab4ta_entries?select=id,name,grade,sn,created_at,updated_at&order=created_at.asc');
+        rows = await req('lab4ta_entries?select=id,name,g1,g2,g3,sn,created_at,updated_at&order=created_at.asc');
+      } else if (err.status === 400 && /\bg1\b|\bg2\b|\bg3\b|grade/i.test(err.message || '')) {
+        throw new Error('قاعدة البيانات محتاجة ملف SQL الجديد — شغّله في Supabase الأول.');
       } else { throw err; }
     }
     mergeServer(rows || []);
@@ -646,7 +718,7 @@
       // السطر اللي لسه في الطابور: نسختنا المحلية هي اللي هتتبعت، مش بنستبدلها
       if (local && local.pending) { return; }
       byId[s.id] = {
-        id: s.id, name: s.name, grade: s.grade,
+        id: s.id, name: s.name, g1: s.g1 || '', g2: s.g2 || '', g3: s.g3 || '',
         sn: s.sn || '', cohort: s.cohort || '',
         created_at: s.created_at, updated_at: s.updated_at, pending: false
       };
@@ -797,7 +869,7 @@
         pickedCohort = rowCohort(row);
         setPickHint(row.sn, row.enroll_status || '');
         hideSugg();
-        $('#gradeInput').focus();
+        $('#g1Input').focus();
       });
       box.appendChild(b);
     });
@@ -839,7 +911,7 @@
      الشاشة 1: الحفظ
      ======================================================================= */
   var form = $('#entryForm');
-  ['#nameInput', '#gradeInput'].forEach(function (sel) {
+  ['#nameInput', '#g1Input', '#g2Input', '#g3Input'].forEach(function (sel) {
     $(sel).addEventListener('input', function () {
       var hint = $('#saveHint');
       if (hint.textContent) { hint.className = 'hint'; hint.textContent = ''; }
@@ -850,18 +922,22 @@
     ev.preventDefault();
     if (state.busy) { return; }
     var name = cleanName($('#nameInput').value);
-    var grade = cleanGrade($('#gradeInput').value);
+    var g1 = cleanGrade($('#g1Input').value);
+    var g2 = cleanGrade($('#g2Input').value);
+    var g3 = cleanGrade($('#g3Input').value);
     var hint = $('#saveHint');
 
     if (name.length < 2) { hint.className = 'hint bad'; hint.textContent = 'اكتب اسم الطالب.'; $('#nameInput').focus(); return; }
-    if (!grade.length) { hint.className = 'hint bad'; hint.textContent = 'اكتب الدرجة.'; $('#gradeInput').focus(); return; }
-    if (grade.length > 12) { hint.className = 'hint bad'; hint.textContent = 'الدرجة طويلة أوي.'; return; }
+    if (!g1.length && !g2.length && !g3.length) {
+      hint.className = 'hint bad'; hint.textContent = 'اكتب درجة واحدة على الأقل (دكتور أو معيد أو غياب).'; $('#g1Input').focus(); return;
+    }
+    if (g1.length > 12 || g2.length > 12 || g3.length > 12) { hint.className = 'hint bad'; hint.textContent = 'في درجة طويلة أوي.'; return; }
 
-    localSave(name, grade, pickedSn, pickedCohort);
+    localSave(name, g1, g2, g3, pickedSn, pickedCohort);
     try { localStorage.setItem(LS_LAST, name); } catch (e) {}
 
     hint.className = 'hint ok';
-    hint.textContent = 'تم حفظ درجة ' + name + ' (' + grade + ').' +
+    hint.textContent = 'تم حفظ درجات ' + name + ' (' + gradeLine(g1, g2, g3) + ').' +
       (pickedSn ? ' م ' + pickedSn + '.' : '') +
       (state.online ? '' : ' محفوظة على الجهاز وهتترفع أول ما النت يرجع.');
     pickedSn = '';
@@ -869,7 +945,9 @@
     setPickHint('');
     hideSugg();
     $('#nameInput').value = '';
-    $('#gradeInput').value = '';
+    $('#g1Input').value = '';
+    $('#g2Input').value = '';
+    $('#g3Input').value = '';
     $('#nameInput').focus();
     render();
     updateNet();
@@ -902,17 +980,32 @@
     nameCell.appendChild(name);
     nameCell.appendChild(tag);
 
-    var grade = document.createElement('input');
-    grade.className = 'inp grade';
-    grade.type = 'text';
-    grade.inputMode = 'decimal';
-    grade.value = it.grade;
-    grade.setAttribute('aria-label', 'الدرجة');
+    var gWrap = document.createElement('div');
+    gWrap.className = 'g3';
+    function gInput(val, label) {
+      var lab = document.createElement('label');
+      lab.className = 'f';
+      var sp = document.createElement('span');
+      sp.textContent = label;
+      var inp = document.createElement('input');
+      inp.className = 'inp grade';
+      inp.type = 'text';
+      inp.inputMode = 'decimal';
+      inp.value = val == null ? '' : val;
+      inp.setAttribute('aria-label', label);
+      lab.appendChild(sp);
+      lab.appendChild(inp);
+      gWrap.appendChild(lab);
+      return inp;
+    }
+    var g1 = gInput(it.g1, 'درجة الدكتور');
+    var g2 = gInput(it.g2, 'درجة المعيد');
+    var g3 = gInput(it.g3, 'درجة الغياب');
 
     var st = document.createElement('span');
     st.className = 'state';
 
-    var r = { id: it.id, el: wrap, name: name, grade: grade, state: st, dirty: false, orig: it.name };
+    var r = { id: it.id, el: wrap, name: name, g1: g1, g2: g2, g3: g3, state: st, dirty: false, orig: it.name };
 
     function mark() {
       r.dirty = true;
@@ -922,13 +1015,13 @@
       st.textContent = '…';
     }
     name.addEventListener('input', mark);
-    grade.addEventListener('input', mark);
+    [g1, g2, g3].forEach(function (inp) { inp.addEventListener('input', mark); });
 
     function commit() {
       if (!r.dirty) { return; }
       var n = cleanName(name.value);
-      var g = cleanGrade(grade.value);
-      if (n.length < 2 || !g.length) {
+      var a = cleanGrade(g1.value), b = cleanGrade(g2.value), c = cleanGrade(g3.value);
+      if (n.length < 2 || (!a.length && !b.length && !c.length)) {
         st.className = 'state bad';
         st.textContent = 'ناقص';
         el.classList.remove('pending', 'ok');
@@ -936,8 +1029,8 @@
         return;
       }
       name.value = n;
-      grade.value = g;
-      var patch = { name: n, grade: g };
+      g1.value = a; g2.value = b; g3.value = c;
+      var patch = { name: n, g1: a, g2: b, g3: c };
       if (n !== r.orig) {
         // الاسم اتغير: رقم الجلوس والدفعة اللي اتاخدوا من الاقتراح القديم مش بتوع السطر ده
         patch.sn = '';
@@ -951,16 +1044,16 @@
     }
 
     name.addEventListener('blur', commit);
-    grade.addEventListener('blur', commit);
-    [name, grade].forEach(function (inp) {
+    [g1, g2, g3].forEach(function (inp) { inp.addEventListener('blur', commit); });
+    [name, g1, g2, g3].forEach(function (inp) {
       inp.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
       });
     });
 
     el.appendChild(nameCell);
-    el.appendChild(grade);
     el.appendChild(st);
+    el.appendChild(gWrap);
 
     // ---------- حذف الإدخال ----------
     var del = document.createElement('button');
@@ -1029,9 +1122,12 @@
         r = makeRow(it);
         stateRows[it.id] = r;
         list.appendChild(r.el);
-      } else if (!r.dirty && document.activeElement !== r.name && document.activeElement !== r.grade) {
+      } else if (!r.dirty && document.activeElement !== r.name && document.activeElement !== r.g1 &&
+                 document.activeElement !== r.g2 && document.activeElement !== r.g3) {
         if (r.name.value !== it.name) { r.name.value = it.name; }
-        if (r.grade.value !== it.grade) { r.grade.value = it.grade; }
+        if (r.g1.value !== (it.g1 || '')) { r.g1.value = it.g1 || ''; }
+        if (r.g2.value !== (it.g2 || '')) { r.g2.value = it.g2 || ''; }
+        if (r.g3.value !== (it.g3 || '')) { r.g3.value = it.g3 || ''; }
       }
       if (r && r.el) {
         var rowEl = r.el.querySelector('.row');
@@ -1134,7 +1230,7 @@
       });
 
       // 3) هات كل الدرجات من قاعدة البيانات
-      var rows = await req('lab4ta_entries?select=id,name,grade,sn,cohort,created_at,updated_at&order=created_at.asc');
+      var rows = await req('lab4ta_entries?select=id,name,g1,g2,g3,sn,cohort,created_at,updated_at&order=created_at.asc');
       rows = rows || [];
       if (!studentsCache.length) { await loadStudents(true); }
       if (!studentsCache.length) {
@@ -1336,7 +1432,10 @@
         if (v === null || v === undefined || v === '') { continue; }
         var ref = colLetter(c) + (r + 1);
         var st = r === 0 ? 1 : (c === 1 ? 2 : 3);
-        if (typeof v === 'number') {
+        if (v && typeof v === 'object' && v.f) {
+          cs.push('<c r="' + ref + '" s="' + st + '"><f>' + xmlEsc(v.f) + '</f>' +
+            (typeof v.v === 'number' ? '<v>' + v.v + '</v>' : '') + '</c>');
+        } else if (typeof v === 'number') {
           cs.push('<c r="' + ref + '" s="' + st + '"><v>' + v + '</v></c>');
         } else {
           cs.push('<c r="' + ref + '" s="' + st + '" t="inlineStr"><is><t>' + xmlEsc(v) + '</t></is></c>');
@@ -1346,12 +1445,14 @@
     }
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
       '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-      '<dimension ref="A1:D' + Math.max(1, rows.length) + '"/>' +
+      '<dimension ref="A1:G' + Math.max(1, rows.length) + '"/>' +
       '<sheetViews><sheetView rightToLeft="1" tabSelected="1" workbookViewId="0">' +
       '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
       '<sheetFormatPr defaultRowHeight="18"/>' +
       '<cols><col min="1" max="1" width="6" customWidth="1"/><col min="2" max="2" width="42" customWidth="1"/>' +
-      '<col min="3" max="3" width="20" customWidth="1"/><col min="4" max="4" width="10" customWidth="1"/></cols>' +
+      '<col min="3" max="3" width="20" customWidth="1"/><col min="4" max="4" width="12" customWidth="1"/>' +
+      '<col min="5" max="5" width="12" customWidth="1"/><col min="6" max="6" width="12" customWidth="1"/>' +
+      '<col min="7" max="7" width="11" customWidth="1"/></cols>' +
       '<sheetData>' + out.join('') + '</sheetData>' +
       '<pageMargins left="0.4" right="0.4" top="0.6" bottom="0.6" header="0.3" footer="0.3"/>' +
       '</worksheet>';
@@ -1362,7 +1463,8 @@
     var wb = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
       '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' +
       'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
-      '<sheets><sheet name="' + xmlEsc(sheetName) + '" sheetId="1" r:id="rId1"/></sheets></workbook>';
+      '<sheets><sheet name="' + xmlEsc(sheetName) + '" sheetId="1" r:id="rId1"/></sheets>' +
+      '<calcPr calcId="171027" fullCalcOnLoad="1"/></workbook>';
     var wbrels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
       '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
@@ -1451,7 +1553,7 @@
       var k2 = (st.cohort || '') + '|' + String(st.sn || '');
       if (assigned[k2]) {
         var kept = newer(assigned[k2], e);
-        genWarn.dups.push({ student: st, grade: kept.grade });
+        genWarn.dups.push({ student: st, g1: kept.g1, g2: kept.g2, g3: kept.g3 });
         assigned[k2] = kept;
       } else {
         assigned[k2] = e;
@@ -1464,16 +1566,16 @@
       list.sort(function (a, b) {
         return String(a.sn).localeCompare(String(b.sn), 'en', { numeric: true });
       });
-      var rows = [['م', 'الاسم', 'حالة القيد', 'الدرجة']];
+      var rows = [['م', 'الاسم', 'حالة القيد', 'درجة الدكتور', 'درجة المعيد', 'درجة الغياب', 'المجموع']];
       var missing = [], graded = 0;
       list.forEach(function (s, i) {
         var e = assigned[(c || '') + '|' + String(s.sn || '')];
-        var g = e ? e.grade : '';
-        var gnum = Number(toLatinDigits(String(g)).replace(',', '.'));
-        if (e) { graded++; }
-        else { missing.push(s); }
-        rows.push([i + 1, s.full_name, s.enroll_status || '',
-                   (g !== '' && !isNaN(gnum)) ? gnum : g]);
+        var vals = e ? [numOrText(e.g1), numOrText(e.g2), numOrText(e.g3)] : ['', '', ''];
+        var hasAny = (vals[0] !== '' || vals[1] !== '' || vals[2] !== '');
+        if (hasAny) { graded++; } else { missing.push(s); }
+        var xlRow = i + 2;   // رقم السطر في الإكسل: العنوان سطر 1
+        var total = hasAny ? { f: 'SUM(D' + xlRow + ':F' + xlRow + ')', v: sumOf(vals) } : '';
+        rows.push([i + 1, s.full_name, s.enroll_status || '', vals[0], vals[1], vals[2], total]);
       });
       var label = c || 'من غير دفعة';
       var bytes = buildXlsx(sheetSafe(label), rows);
@@ -1607,7 +1709,7 @@
       var dn = document.createElement('div');
       dn.className = 'dupnote';
       dn.textContent = 'متسجلين أكتر من مرة: ' + dups.map(function (d) {
-        return d.student.full_name + ' (الدرجة ' + d.grade + ')';
+        return d.student.full_name + ' (' + gradeLine(d.g1, d.g2, d.g3) + ')';
       }).join(' · ') + ' — الدرجة الأحدث هي اللي في الملف.';
       target.appendChild(dn);
     });
@@ -1619,7 +1721,7 @@
       wt.textContent = 'أسماء مش في أي لائحة (مش دخلت أي ملف):';
       w.appendChild(wt);
       w.appendChild(document.createTextNode(genWarn.unmatched.map(function (e) {
-        return e.name + ' (' + e.grade + ')';
+        return e.name + ' (' + gradeLine(e.g1, e.g2, e.g3) + ')';
       }).join(' · ')));
       box.appendChild(w);
     }
@@ -1630,7 +1732,7 @@
       wt2.textContent = 'أسماء مش واضحة (أكتر من طالب بنفس الاسم — محتاجة رقم جلوس):';
       w2.appendChild(wt2);
       w2.appendChild(document.createTextNode(genWarn.ambiguous.map(function (e) {
-        return e.name + ' (' + e.grade + ')';
+        return e.name + ' (' + gradeLine(e.g1, e.g2, e.g3) + ')';
       }).join(' · ')));
       box.appendChild(w2);
     }
@@ -1654,7 +1756,7 @@
     tbl.className = 'ptable';
     var thead = document.createElement('thead');
     var htr = document.createElement('tr');
-    ['م', 'الاسم', 'حالة القيد', 'الدرجة'].forEach(function (t) {
+    ['م', 'الاسم', 'حالة القيد', 'درجة الدكتور', 'درجة المعيد', 'درجة الغياب', 'المجموع'].forEach(function (t) {
       var th = document.createElement('th');
       th.textContent = t;
       htr.appendChild(th);
@@ -1664,14 +1766,21 @@
     var tb = document.createElement('tbody');
     f.rows.slice(1).forEach(function (r) {
       var tr = document.createElement('tr');
-      if (r[3] === '' || r[3] === null || r[3] === undefined) { tr.className = 'nog'; }
-      [r[0], r[1], r[2], (r[3] === '' || r[3] === null || r[3] === undefined) ? '—' : r[3]]
-        .forEach(function (v, i) {
-          var td = document.createElement('td');
-          if (i === 0 || i === 3) { td.className = 'num'; }
-          td.textContent = String(v == null ? '' : v);
-          tr.appendChild(td);
-        });
+      var blank = function (v) { return v === '' || v === null || v === undefined; };
+      var none = blank(r[3]) && blank(r[4]) && blank(r[5]);
+      if (none) { tr.className = 'nog'; }
+      var total = (r[6] && typeof r[6] === 'object') ? (r[6].v == null ? '' : r[6].v) : (r[6] == null ? '' : r[6]);
+      [r[0], r[1], r[2],
+       blank(r[3]) ? '—' : r[3],
+       blank(r[4]) ? '—' : r[4],
+       blank(r[5]) ? '—' : r[5],
+       (total === '' || total === undefined) ? '—' : total
+      ].forEach(function (v, i) {
+        var td = document.createElement('td');
+        if (i === 0 || i >= 3) { td.className = 'num'; }
+        td.textContent = String(v == null ? '' : v);
+        tr.appendChild(td);
+      });
       tb.appendChild(tr);
     });
     tbl.appendChild(tb);
